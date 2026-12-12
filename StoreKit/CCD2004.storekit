@@ -1,0 +1,33 @@
+{
+  "identifier" : "C0D20040-0000-4000-8000-000000002004",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "2.99",
+      "familyShareable" : false,
+      "internalID" : "6740020040",
+      "localizations" : [
+        {
+          "description" : "Unlock All 2004 Cameras + Unlimited Exports + No Watermark",
+          "displayName" : "CCD2004 Pro Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.ccd2004.lifetime",
+      "referenceName" : "CCD2004 Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

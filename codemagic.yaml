@@ -1,0 +1,62 @@
+# Codemagic CI/CD for CCD2004
+# Generates the Xcode project with XcodeGen on a macOS runner, signs it with
+# App Store Connect API keys, and uploads the .ipa to TestFlight.
+#
+# One-time setup in Codemagic (see README.md):
+#   Team settings > Integrations > Developer Portal > add an App Store Connect
+#   API key and name it exactly:  CCD2004 ASC
+workflows:
+  ios-testflight:
+    name: CCD2004 iOS -> TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: CCD2004 ASC
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.ccd2004.app
+      vars:
+        XCODE_PROJECT: "CCD2004.xcodeproj"
+        XCODE_SCHEME: "CCD2004"
+        BUNDLE_ID: "com.ccd2004.app"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen || brew upgrade xcodegen
+          xcodegen --version
+      - name: Generate Xcode project
+        script: |
+          xcodegen generate --spec project.yml
+      - name: Apply code signing profiles
+        script: |
+          xcode-project use-profiles
+      - name: Set build number
+        script: |
+          NEW_BUILD=$(( ${BUILD_NUMBER:-1} + 1 ))
+          echo "Setting CFBundleVersion to $NEW_BUILD"
+          agvtool new-version -all "$NEW_BUILD"
+      - name: Build signed .ipa
+        script: |
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --config Release
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false
