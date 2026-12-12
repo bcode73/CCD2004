@@ -15,3 +15,12 @@ xcuserdata/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Signing material (never commit)
+signing/
+*.p12
+*.p8
+*.mobileprovision
+*.cer
+*.csr
+*.key

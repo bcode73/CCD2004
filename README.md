@@ -9,7 +9,11 @@ stamp (`'04 12 12`). 100% on-device, no backend.
 
 ```
 project.yml              XcodeGen spec (target, Info.plist keys, frameworks, scheme)
-codemagic.yaml           CI: xcodegen -> sign -> build .ipa -> TestFlight
+.github/workflows/
+  ci.yml                 Unsigned compile check on every push (no secrets needed)
+  testflight.yml         xcodegen -> sign -> archive -> .ipa -> TestFlight (main + manual)
+scripts/
+  make-signing-files.ps1 Windows helper: CSR + .p12 + base64 secrets via Git's OpenSSL
 Sources/
   CCD2004App.swift       App entry, theme, haptics, sounds, tactile button style
   CCDFilterEngine.swift  CoreImage pipeline + CoreText LCD date stamp / watermark
@@ -32,24 +36,41 @@ StoreKit/
 * Pro (`com.ccd2004.lifetime`, non-consumable, $2.99): all 4 presets, unlimited exports, no watermark.
 * Paywall opens on the 4th export, on a locked preset, or from the `PRO` badge. Includes Restore Purchases.
 
-## First build from Windows
+## Building without a Mac (GitHub Actions)
 
-1. **App Store Connect**: create the app record with bundle ID `com.ccd2004.app` (register the
-   identifier first under Certificates, IDs & Profiles), then add the in-app purchase
-   *Non-Consumable* `com.ccd2004.lifetime` at $2.99 and fill its metadata + review screenshot.
-2. **API key**: App Store Connect > Users and Access > Integrations > App Store Connect API >
-   generate a key with *App Manager* access. Download the `.p8` (one-time download) and note the
-   Issuer ID and Key ID.
-3. **Codemagic**: Team settings > Integrations > Developer Portal > *Connect*; add the key and
-   name it exactly `CCD2004 ASC`. Under Team settings > codemagic.yaml settings > Code signing
-   identities, generate (or upload) an *Apple Distribution* certificate.
-4. **Push from Windows**:
+All builds run on GitHub's hosted macOS runners (free for public repos). Every push runs
+**CI (compile check)**. Pushes to `main` (or *Run workflow* in the Actions tab) run
+**Release to TestFlight**, which needs the secrets below.
+
+### One-time signing setup (all from Windows)
+
+1. **Identifiers & app record**: at developer.apple.com > Certificates, IDs & Profiles >
+   Identifiers, register the App ID `com.ccd2004.app` (enable *In-App Purchase*). In
+   App Store Connect create the app with that bundle ID, then add the *Non-Consumable* IAP
+   `com.ccd2004.lifetime` at $2.99.
+2. **Distribution certificate**: install Git for Windows (it includes OpenSSL) and run
    ```powershell
-   git remote add origin https://github.com/<you>/CCD2004.git   # if not already set
-   git add .
-   git commit -m "CCD2004 MVP"
-   git push -u origin main
+   powershell -ExecutionPolicy Bypass -File scripts\make-signing-files.ps1 -Step csr -Email you@example.com -Name "Your Name"
    ```
-5. **Build**: in Codemagic add the repository, pick the `codemagic.yaml` workflow
-   `ios-testflight`, and click *Start new build* (later pushes to `main` build automatically).
-   The signed `.ipa` lands in TestFlight in about 10-20 minutes after processing.
+   Upload `signing\CCD2004.csr` under Certificates > (+) > *Apple Distribution*, and save the
+   download as `signing\distribution.cer`.
+3. **Provisioning profile**: Profiles > (+) > *App Store Connect* > App ID `com.ccd2004.app` >
+   that certificate. Save it as `signing\CCD2004_AppStore.mobileprovision`, then run
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\make-signing-files.ps1 -Step p12 -P12Password "a-strong-password"
+   ```
+4. **API key**: App Store Connect > Users and Access > Integrations > App Store Connect API >
+   generate a key with *App Manager* access; download the `.p8` (one-time download).
+5. **GitHub secrets** (repo > Settings > Secrets and variables > Actions > New repository secret):
+
+   | Secret | Value |
+   |---|---|
+   | `BUILD_CERTIFICATE_BASE64` | contents of `signing\BUILD_CERTIFICATE_BASE64.txt` |
+   | `BUILD_PROVISION_PROFILE_BASE64` | contents of `signing\BUILD_PROVISION_PROFILE_BASE64.txt` |
+   | `P12_PASSWORD` | the password from step 3 |
+   | `APPLE_TEAM_ID` | 10-character Team ID (developer.apple.com > Membership) |
+   | `APPSTORE_API_KEY_ID` | Key ID of the API key |
+   | `APPSTORE_ISSUER_ID` | Issuer ID shown above the keys list |
+   | `APPSTORE_API_PRIVATE_KEY` | full text of the `.p8` file, including the BEGIN/END lines |
+
+The `signing\` folder is git-ignored; back it up privately. The certificate is valid for a year.
