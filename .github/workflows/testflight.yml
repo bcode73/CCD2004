@@ -69,6 +69,14 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          # Works with both current "Apple Distribution" and legacy "iPhone/iOS Distribution" certificates.
+          SIGN_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | grep -E "(Apple|iPhone|iOS) Distribution" | head -n 1 | awk '{print $2}')
+          if [ -z "$SIGN_ID" ]; then
+            echo "::error::No distribution identity found in the .p12. Check BUILD_CERTIFICATE_BASE64 / P12_PASSWORD and that the .p12 includes the private key."
+            exit 1
+          fi
+          echo "Signing identity SHA-1: $SIGN_ID"
+          echo "SIGN_ID=$SIGN_ID" >> "$GITHUB_ENV"
 
           security cms -D -i "$PP_PATH" > "$RUNNER_TEMP/profile.plist"
           PP_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
@@ -109,7 +117,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGN_STYLE=Manual \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
+            CODE_SIGN_IDENTITY="$SIGN_ID" \
             PROVISIONING_PROFILE_SPECIFIER="$PP_NAME" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN_PATH" \
             | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning:|ARCHIVE (SUCCEEDED|FAILED)" || true
@@ -128,7 +136,7 @@ jobs:
             <key>destination</key><string>export</string>
             <key>teamID</key><string>${APPLE_TEAM_ID}</string>
             <key>signingStyle</key><string>manual</string>
-            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>signingCertificate</key><string>${SIGN_ID}</string>
             <key>provisioningProfiles</key>
             <dict>
               <key>${BUNDLE_ID}</key><string>${PP_NAME}</string>
