@@ -35,13 +35,17 @@ final class StudioViewModel: ObservableObject {
     @Published var dateMode: DateStampMode = .y2004 {
         didSet { if oldValue != dateMode { refreshPreview() } }
     }
+    /// Preset strength, 0 = untouched original, 1 = full CCD look.
+    @Published var intensity: Double = 1 {
+        didSet { if oldValue != intensity { refreshPreview(debounce: true) } }
+    }
     @Published var showingOriginal = false
     @Published var toast: String?
     @Published var errorMessage: String?
-    @Published var pickerItem: PhotosPickerItem? {
+    @Published var pickerItems: [PhotosPickerItem] = [] {
         didSet {
-            if let item = pickerItem {
-                load(item)
+            if !pickerItems.isEmpty {
+                load(pickerItems)
             }
         }
     }
@@ -51,6 +55,10 @@ final class StudioViewModel: ObservableObject {
     @Published private(set) var hasPhoto = false
     @Published private(set) var isProcessing = false
     @Published private(set) var isLoadingPhoto = false
+    @Published private(set) var loadingLabel: String?
+    /// Photos from a multi-select import; empty for a single photo or a camera shot.
+    @Published private(set) var batch: [Data] = []
+    @Published private(set) var batchIndex = 0
 
     /// Free tier renders the "CCD2004" corner mark; set by the view from StoreManager.isPro.
     var watermark = true {
@@ -60,18 +68,32 @@ final class StudioViewModel: ObservableObject {
     private var sourceImage: CGImage?
     private var previewSource: CGImage?
     private var sessionID = UUID()
+    private var batchIDs: [UUID] = []
     private var renderTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private let engine = CCDFilterEngine.shared
 
     /// Identifies "this photo with this look", so re-exporting the same result never costs a second free export.
     var exportToken: String {
-        "\(sessionID.uuidString)|\(preset.rawValue)|\(dateMode.rawValue)"
+        token(for: sessionID)
+    }
+
+    private func token(for id: UUID) -> String {
+        "\(id.uuidString)|\(preset.rawValue)|\(dateMode.rawValue)|\(Int((intensity * 100).rounded()))"
     }
 
     var renderOptions: RenderOptions {
-        RenderOptions(preset: preset, dateStamp: dateMode, watermark: watermark, date: Date())
+        RenderOptions(preset: preset, dateStamp: dateMode, watermark: watermark, date: Date(), intensity: intensity)
     }
+
+    /// Changes whenever the live viewfinder needs new filter options.
+    var liveSignature: String {
+        "\(preset.rawValue)|\(dateMode.rawValue)|\(watermark)|\(Int((intensity * 100).rounded()))"
+    }
+
+    var isBatch: Bool { batch.count > 1 }
+
+    var batchTokens: [String] { batchIDs.map { token(for: $0) } }
 
     var displayedImage: UIImage? {
         if showingOriginal {
@@ -82,17 +104,49 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: Loading
 
-    private func load(_ item: PhotosPickerItem) {
+    private func load(_ items: [PhotosPickerItem]) {
         isLoadingPhoto = true
+        let total = items.count
+        loadingLabel = total > 1 ? "LOADING 0/\(total)" : nil
         Task {
-            if let data = await Self.loadImageData(from: item) {
-                await ingest(data: data)
-            } else {
-                errorMessage = "That photo couldn't be loaded. If it's stored in iCloud, open it in Photos once so it downloads, then try again."
+            var loaded: [Data] = []
+            for (index, item) in items.enumerated() {
+                if let data = await Self.loadImageData(from: item) {
+                    loaded.append(data)
+                }
+                if total > 1 {
+                    loadingLabel = "LOADING \(index + 1)/\(total)"
+                }
             }
+            loadingLabel = nil
             isLoadingPhoto = false
-            pickerItem = nil
+            pickerItems = []
+            guard let first = loaded.first else {
+                errorMessage = total > 1
+                    ? "Those photos couldn't be loaded. If they're stored in iCloud, open them in Photos once so they download, then try again."
+                    : "That photo couldn't be loaded. If it's stored in iCloud, open it in Photos once so it downloads, then try again."
+                return
+            }
+            let ids = loaded.map { _ in UUID() }
+            batch = loaded.count > 1 ? loaded : []
+            batchIDs = loaded.count > 1 ? ids : []
+            batchIndex = 0
+            await ingest(data: first, id: ids[0], keepBatch: true)
+            if loaded.count < total {
+                showToast("\(total - loaded.count) PHOTO\(total - loaded.count == 1 ? "" : "S") SKIPPED")
+            }
         }
+    }
+
+    /// Moves through a multi-photo import (offset -1 / +1).
+    func stepBatch(_ offset: Int) {
+        guard isBatch, !isLoadingPhoto else { return }
+        let next = batchIndex + offset
+        guard batch.indices.contains(next) else { return }
+        batchIndex = next
+        let data = batch[next]
+        let id = batchIDs[next]
+        Task { await ingest(data: data, id: id, keepBatch: true) }
     }
 
     /// Tries several representations, because a single `Data` request fails for some
@@ -108,7 +162,12 @@ final class StudioViewModel: ObservableObject {
     }
 
     /// Decodes captured or imported photo data and starts a new editing session.
-    func ingest(data: Data) async {
+    func ingest(data: Data, id: UUID = UUID(), keepBatch: Bool = false) async {
+        if !keepBatch {
+            batch = []
+            batchIDs = []
+            batchIndex = 0
+        }
         isLoadingPhoto = true
         let engine = self.engine
         let decoded = await Task.detached(priority: .userInitiated) { () -> SendableBox<(CGImage, CGImage)?> in
@@ -129,7 +188,7 @@ final class StudioViewModel: ObservableObject {
         previewSource = images.1
         originalPreview = UIImage(cgImage: images.1)
         processedPreview = nil
-        sessionID = UUID()
+        sessionID = id
         showingOriginal = false
         hasPhoto = true
         refreshPreview()
@@ -144,11 +203,14 @@ final class StudioViewModel: ObservableObject {
         showingOriginal = false
         isProcessing = false
         hasPhoto = false
+        batch = []
+        batchIDs = []
+        batchIndex = 0
     }
 
     // MARK: Rendering
 
-    func refreshPreview() {
+    func refreshPreview(debounce: Bool = false) {
         guard let previewSource else { return }
         renderTask?.cancel()
         let source = SendableBox(previewSource)
@@ -156,6 +218,11 @@ final class StudioViewModel: ObservableObject {
         let engine = self.engine
         isProcessing = true
         renderTask = Task {
+            if debounce {
+                // Slider drags fire constantly; only render once the finger settles briefly.
+                try? await Task.sleep(for: .milliseconds(45))
+                guard !Task.isCancelled else { return }
+            }
             let output = await Task.detached(priority: .userInitiated) { () -> SendableBox<CGImage?> in
                 SendableBox(engine.renderCGImage(source.value, options: options))
             }.value
@@ -175,6 +242,41 @@ final class StudioViewModel: ObservableObject {
         let engine = self.engine
         return await Task.detached(priority: .userInitiated) {
             engine.renderJPEG(source.value, options: options)
+        }.value
+    }
+
+    /// Full-resolution JPEG of one photo of a batch import, with the current look.
+    func renderBatchJPEG(at index: Int) async -> Data? {
+        guard batch.indices.contains(index) else { return nil }
+        let data = batch[index]
+        let options = renderOptions
+        let engine = self.engine
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let full = CCDFilterEngine.decode(data: data, maxPixelSize: CCDFilterEngine.exportMaxPixel) else {
+                return nil
+            }
+            return engine.renderJPEG(full, options: options)
+        }.value
+    }
+
+    /// 6-second vertical before/after video of the current photo.
+    func renderClip() async throws -> URL {
+        guard let previewSource else { throw ClipError.noFrames }
+        let source = SendableBox(previewSource)
+        let options = renderOptions
+        let engine = self.engine
+        let name = preset.displayName
+        let caption: String? = watermark ? "MADE WITH CCD2004" : nil
+        return try await Task.detached(priority: .userInitiated) { () async throws -> URL in
+            guard let processed = engine.renderCGImage(source.value, options: options) else {
+                throw ClipError.writerFailed
+            }
+            return try await ClipExporter.export(
+                original: source.value,
+                processed: processed,
+                presetName: name,
+                caption: caption
+            )
         }.value
     }
 
@@ -249,6 +351,19 @@ enum PhotoLibrarySaver {
             request.addResource(with: .photo, data: data, options: nil)
         }
     }
+
+    static func save(videoAt url: URL) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw ExportError.photoAccessDenied
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = true
+            request.addResource(with: .video, fileURL: url, options: options)
+        }
+    }
 }
 
 // MARK: - Main screen
@@ -265,6 +380,9 @@ struct CameraStudioView: View {
     @State private var showPicker = false
     @State private var shutterBlink = false
     @State private var isSaving = false
+    @State private var screenFlash = false
+    /// Shown over the viewfinder during long jobs (batch saves, clip rendering).
+    @State private var busyLabel: String?
 
     var body: some View {
         ZStack {
@@ -277,11 +395,20 @@ struct CameraStudioView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
                 presetStrip
+                strengthRow
                 controlDeck
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 6)
+
+            if screenFlash {
+                // Selfie "flash": a full-brightness warm white screen lights the face.
+                Color(hex: 0xFFF7EE)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
             if let toast = vm.toast {
                 VStack {
@@ -296,7 +423,9 @@ struct CameraStudioView: View {
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: vm.toast)
         .photosPicker(
             isPresented: $showPicker,
-            selection: $vm.pickerItem,
+            selection: $vm.pickerItems,
+            maxSelectionCount: 20,
+            selectionBehavior: .ordered,
             matching: .images,
             preferredItemEncoding: .compatible
         )
@@ -320,11 +449,14 @@ struct CameraStudioView: View {
         )
         .onAppear {
             vm.watermark = !store.isPro
+            syncLiveOptions()
             syncCamera()
         }
         .onChange(of: store.isPro) { _, isPro in
             vm.watermark = !isPro
+            syncLiveOptions()
         }
+        .onChange(of: vm.liveSignature) { _, _ in syncLiveOptions() }
         .onChange(of: vm.mode) { _, _ in syncCamera() }
         .onChange(of: vm.hasPhoto) { _, _ in syncCamera() }
         .onChange(of: scenePhase) { _, _ in syncCamera() }
@@ -336,7 +468,7 @@ struct CameraStudioView: View {
     #if DEBUG
     /// Debug-only demo states for automated Simulator screenshots, driven by launch arguments:
     /// `-CCDDemoScreen import|live|edited|compare|paywall`, `-CCDDemoPreset <rawValue>`,
-    /// `-CCDDemoPro YES`, `-CCDDemoExport YES`. A photo at Documents/demo.jpg is used if present.
+    /// `-CCDDemoPro YES`, `-CCDDemoExport YES`, `-CCDDemoClip YES`, `-CCDDemoIntensity 0.5`. A photo at Documents/demo.jpg is used if present.
     private func applyDemoLaunchArguments() async {
         let defaults = UserDefaults.standard
         guard let screen = defaults.string(forKey: "CCDDemoScreen") else { return }
@@ -345,6 +477,9 @@ struct CameraStudioView: View {
         }
         if let raw = defaults.string(forKey: "CCDDemoPreset"), let preset = CCDPreset(rawValue: raw) {
             vm.preset = preset
+        }
+        if defaults.object(forKey: "CCDDemoIntensity") != nil {
+            vm.intensity = min(max(defaults.double(forKey: "CCDDemoIntensity"), 0), 1)
         }
         switch screen {
         case "live":
@@ -360,6 +495,11 @@ struct CameraStudioView: View {
             if defaults.bool(forKey: "CCDDemoExport"), let jpeg = await vm.renderExportJPEG() {
                 let name = "export-\(vm.preset.rawValue).jpg"
                 try? jpeg.write(to: documents.appendingPathComponent(name), options: .atomic)
+            }
+            if defaults.bool(forKey: "CCDDemoClip"), let clip = try? await vm.renderClip() {
+                let target = documents.appendingPathComponent("clip-\(vm.preset.rawValue).mp4")
+                try? FileManager.default.removeItem(at: target)
+                try? FileManager.default.moveItem(at: clip, to: target)
             }
         case "paywall":
             paywallReason = .lockedPreset
@@ -462,8 +602,10 @@ struct CameraStudioView: View {
             Color.black
             viewfinderContent
             hud
-            if vm.isLoadingPhoto {
-                developingOverlay
+            if let busyLabel {
+                developingOverlay(busyLabel)
+            } else if vm.isLoadingPhoto {
+                developingOverlay(vm.loadingLabel ?? "DEVELOPING…")
             }
             if shutterBlink {
                 Color.black
@@ -528,7 +670,12 @@ struct CameraStudioView: View {
     private var liveFeed: some View {
         switch camera.status {
         case .running, .idle:
-            CameraPreviewView(session: camera.session)
+            if camera.liveRenderer.isAvailable {
+                // Every viewfinder frame runs through the selected CCD preset.
+                LiveFilterView(renderer: camera.liveRenderer)
+            } else {
+                CameraPreviewView(session: camera.session)
+            }
         case .simulator:
             SimulatorViewfinder()
         case .denied:
@@ -646,11 +793,61 @@ struct CameraStudioView: View {
                     .padding(.vertical, 4)
                     .background(Capsule().fill(Color.black.opacity(0.55)))
                     .allowsHitTesting(false)
+                if vm.isBatch {
+                    batchControls
+                        .padding(.top, 6)
+                }
             } else if vm.mode == .live && (camera.status == .running || camera.status == .simulator) {
                 liveControls
             }
         }
         .padding(10)
+    }
+
+    private var batchControls: some View {
+        HStack(spacing: 6) {
+            hudCircleButton("chevron.left", label: "Previous photo") { vm.stepBatch(-1) }
+                .disabled(vm.batchIndex == 0)
+            Text("\(vm.batchIndex + 1)/\(vm.batch.count)")
+                .font(Theme.lcd(16))
+                .foregroundStyle(Theme.lcdGreen)
+                .shadow(color: Theme.lcdGreen.opacity(0.6), radius: 3)
+                .frame(minWidth: 44)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
+            hudCircleButton("chevron.right", label: "Next photo") { vm.stepBatch(1) }
+                .disabled(vm.batchIndex >= vm.batch.count - 1)
+            Spacer()
+            Button {
+                saveAll()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.and.arrow.down.on.square")
+                    Text("SAVE ALL (\(vm.batch.count))")
+                }
+                .font(Theme.mono(11, weight: .heavy))
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(Capsule().fill(Theme.lcdGreen))
+                .overlay(Capsule().stroke(Theme.silverLight.opacity(0.5), lineWidth: 1))
+            }
+            .buttonStyle(TactileButtonStyle())
+            .disabled(busyLabel != nil || vm.isLoadingPhoto)
+        }
+    }
+
+    private func hudCircleButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .heavy))
+                .foregroundStyle(Theme.silverLight)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.black.opacity(0.6)))
+                .overlay(Circle().stroke(Theme.silver.opacity(0.35), lineWidth: 1))
+        }
+        .buttonStyle(TactileButtonStyle())
+        .accessibilityLabel(label)
     }
 
     private var hudTitle: String {
@@ -660,7 +857,10 @@ struct CameraStudioView: View {
         }
         switch vm.mode {
         case .importPhoto: return "MEMORY STICK · READY"
-        case .live: return "● \(vm.preset.displayName) · ISO AUTO"
+        case .live:
+            return camera.position == .front
+                ? "● \(vm.preset.displayName) · SELFIE"
+                : "● \(vm.preset.displayName) · ISO AUTO"
         }
     }
 
@@ -681,8 +881,16 @@ struct CameraStudioView: View {
                 .overlay(Capsule().stroke(Theme.silver.opacity(0.35), lineWidth: 1))
             }
             .buttonStyle(TactileButtonStyle())
-            .disabled(!camera.hasFlash && !CameraManager.isSimulator)
+            // The selfie camera always "has" flash: the screen lights up instead.
+            .disabled(!camera.hasFlash && camera.position == .back && !CameraManager.isSimulator)
             .accessibilityLabel("Flash \(camera.flash.label)")
+
+            Spacer()
+
+            hudCircleButton("arrow.triangle.2.circlepath.camera", label: "Switch camera") {
+                camera.switchCamera()
+            }
+            .frame(width: 34, height: 34)
 
             Spacer()
 
@@ -699,20 +907,21 @@ struct CameraStudioView: View {
                             .overlay(Circle().stroke(Theme.silver.opacity(0.35), lineWidth: 1))
                     }
                     .buttonStyle(TactileButtonStyle())
-                    .disabled(level == .half && !camera.supportsUltraWide && !CameraManager.isSimulator)
+                    .disabled(level == .half && (camera.position == .front || (!camera.supportsUltraWide && !CameraManager.isSimulator)))
+                    .opacity(level == .half && camera.position == .front ? 0.35 : 1)
                     .accessibilityLabel("Zoom \(level.label)")
                 }
             }
         }
     }
 
-    private var developingOverlay: some View {
+    private func developingOverlay(_ label: String) -> some View {
         ZStack {
             Color.black.opacity(0.6)
             VStack(spacing: 10) {
                 ProgressView()
                     .tint(Theme.lcdGreen)
-                Text("DEVELOPING…")
+                Text(label)
                     .font(Theme.lcd(18))
                     .foregroundStyle(Theme.lcdGreen)
             }
@@ -723,17 +932,55 @@ struct CameraStudioView: View {
     // MARK: Presets
 
     private var presetStrip: some View {
-        HStack(spacing: 8) {
-            ForEach(CCDPreset.allCases) { preset in
-                PresetCard(
-                    preset: preset,
-                    isSelected: vm.preset == preset,
-                    isLocked: preset.isPro && !store.isPro
-                ) {
-                    select(preset)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(CCDPreset.allCases) { preset in
+                        PresetCard(
+                            preset: preset,
+                            isSelected: vm.preset == preset,
+                            isLocked: preset.isPro && !store.isPro
+                        ) {
+                            select(preset)
+                        }
+                        .frame(width: 78)
+                        .id(preset)
+                    }
+                }
+                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
+            }
+            .onChange(of: vm.preset) { _, preset in
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(preset, anchor: .center)
                 }
             }
         }
+    }
+
+    private var strengthRow: some View {
+        HStack(spacing: 10) {
+            Text("STRENGTH")
+                .font(Theme.mono(9, weight: .heavy))
+                .foregroundStyle(Theme.silver.opacity(0.7))
+            Slider(value: $vm.intensity, in: 0...1, onEditingChanged: { editing in
+                if !editing { Haptics.light() }
+            })
+            .tint(Theme.lcdGreen)
+            .controlSize(.small)
+            Text("\(Int((vm.intensity * 100).rounded()))%")
+                .font(Theme.lcd(15))
+                .foregroundStyle(Theme.lcdGreen)
+                .shadow(color: Theme.lcdGreen.opacity(0.5), radius: 3)
+                .frame(width: 48, alignment: .trailing)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.panel))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.panelHighlight, lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Filter strength")
     }
 
     // MARK: Control deck
@@ -745,9 +992,10 @@ struct CameraStudioView: View {
             Spacer(minLength: 0)
             shutterButton
             Spacer(minLength: 0)
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 saveButton
                 shareButton
+                clipButton
             }
             .frame(width: 96)
         }
@@ -782,7 +1030,7 @@ struct CameraStudioView: View {
                     .minimumScaleFactor(0.6)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 76)
+            .frame(height: 88)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.lcdBackground))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.panelHighlight, lineWidth: 1))
         }
@@ -855,7 +1103,18 @@ struct CameraStudioView: View {
             deckLabel(isSaving ? "SAVING" : "SAVE", symbol: "square.and.arrow.down")
         }
         .buttonStyle(TactileButtonStyle())
-        .disabled(!vm.hasPhoto || isSaving)
+        .disabled(!vm.hasPhoto || isSaving || busyLabel != nil)
+    }
+
+    private var clipButton: some View {
+        Button {
+            makeClip()
+        } label: {
+            deckLabel("CLIP", symbol: "film")
+        }
+        .buttonStyle(TactileButtonStyle())
+        .disabled(!vm.hasPhoto || busyLabel != nil || isSaving)
+        .accessibilityLabel("Save a before and after video clip")
     }
 
     @ViewBuilder
@@ -895,7 +1154,7 @@ struct CameraStudioView: View {
         }
         .foregroundStyle(Theme.body)
         .frame(maxWidth: .infinity)
-        .frame(height: 34)
+        .frame(height: 28)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.brushedSilver))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.silverLight.opacity(0.7), lineWidth: 1))
     }
@@ -914,6 +1173,10 @@ struct CameraStudioView: View {
             return
         }
         vm.preset = preset
+    }
+
+    private func syncLiveOptions() {
+        camera.setLiveOptions(vm.renderOptions)
     }
 
     private func syncCamera() {
@@ -942,6 +1205,32 @@ struct CameraStudioView: View {
             vm.errorMessage = "The camera isn't ready yet."
             return
         }
+        guard camera.usesScreenFlash else {
+            fireShutter(onCaptured: nil)
+            return
+        }
+        // Selfie flash: light the screen up, let the exposure settle, then shoot.
+        let screen = activeScreen
+        let previousBrightness = screen?.brightness
+        withAnimation(.easeIn(duration: 0.08)) { screenFlash = true }
+        screen?.brightness = 1
+        Task {
+            try? await Task.sleep(for: .milliseconds(320))
+            fireShutter {
+                if let previousBrightness { screen?.brightness = previousBrightness }
+                withAnimation(.easeOut(duration: 0.3)) { screenFlash = false }
+            }
+        }
+    }
+
+    private var activeScreen: UIScreen? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen
+    }
+
+    private func fireShutter(onCaptured: (() -> Void)?) {
         Haptics.shutter()
         shutterBlink = true
         Task {
@@ -951,6 +1240,7 @@ struct CameraStudioView: View {
             }
         }
         camera.capturePhoto { result in
+            onCaptured?()
             switch result {
             case .success(let data):
                 Task { await vm.ingest(data: data) }
@@ -985,6 +1275,62 @@ struct CameraStudioView: View {
                 } else {
                     vm.showToast("SAVED ✓ · \(store.remainingFreeExports) FREE LEFT")
                 }
+            } catch {
+                Haptics.error()
+                vm.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveAll() {
+        let tokens = vm.batchTokens
+        guard !tokens.isEmpty else { return }
+        guard store.canExport(tokens: tokens) else {
+            Haptics.error()
+            paywallReason = .exportLimit
+            return
+        }
+        let total = tokens.count
+        busyLabel = "SAVING 0/\(total)"
+        Task {
+            defer { busyLabel = nil }
+            var saved = 0
+            for index in 0..<total {
+                busyLabel = "SAVING \(index + 1)/\(total)"
+                guard let data = await vm.renderBatchJPEG(at: index) else { continue }
+                do {
+                    try await PhotoLibrarySaver.save(jpeg: data)
+                    store.registerExport(token: tokens[index])
+                    saved += 1
+                } catch {
+                    Haptics.error()
+                    vm.errorMessage = error.localizedDescription
+                    return
+                }
+            }
+            Sounds.shutter()
+            Haptics.success()
+            vm.showToast(saved == total ? "\(saved) PHOTOS SAVED ✓" : "\(saved)/\(total) SAVED")
+        }
+    }
+
+    private func makeClip() {
+        let token = vm.exportToken
+        guard store.canExport(token: token) else {
+            Haptics.error()
+            paywallReason = .exportLimit
+            return
+        }
+        busyLabel = "RENDERING CLIP…"
+        Task {
+            defer { busyLabel = nil }
+            do {
+                let url = try await vm.renderClip()
+                try await PhotoLibrarySaver.save(videoAt: url)
+                store.registerExport(token: token)
+                Sounds.shutter()
+                Haptics.success()
+                vm.showToast(store.isPro ? "CLIP SAVED ✓" : "CLIP SAVED ✓ · \(store.remainingFreeExports) FREE LEFT")
             } catch {
                 Haptics.error()
                 vm.errorMessage = error.localizedDescription

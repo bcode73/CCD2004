@@ -5,6 +5,7 @@ import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 import Foundation
+import CoreVideo
 
 // MARK: - Presets
 
@@ -13,6 +14,9 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
     case nightFlash
     case sunsetCCD
     case y2kCyan
+    case partyFlash
+    case photobooth
+    case webcam03
 
     var id: String { rawValue }
 
@@ -22,6 +26,9 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
         case .nightFlash: "NIGHT FLASH"
         case .sunsetCCD: "SUNSET CCD"
         case .y2kCyan: "Y2K CYAN"
+        case .partyFlash: "PARTY FLASH"
+        case .photobooth: "PHOTOBOOTH"
+        case .webcam03: "WEBCAM '03"
         }
     }
 
@@ -31,6 +38,9 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
         case .nightFlash: "High-ISO grain · halogen pop"
         case .sunsetCCD: "Golden summer · soft halation"
         case .y2kCyan: "Moody teal music-video tint"
+        case .partyFlash: "Harsh direct flash · deep black falloff"
+        case .photobooth: "Mall photobooth · soft fluorescent glow"
+        case .webcam03: "Low-res webcam · noisy & crunchy"
         }
     }
 
@@ -43,6 +53,9 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
         case .nightFlash: (0xDDE6FF, 0x1B2240)
         case .sunsetCCD: (0xFFC46B, 0xD9485F)
         case .y2kCyan: (0x7FE7FF, 0x1B4D6B)
+        case .partyFlash: (0xFFF1E6, 0x7A1F4F)
+        case .photobooth: (0xE9F2E1, 0x5E7F6C)
+        case .webcam03: (0xC9D6C3, 0x34433A)
         }
     }
 
@@ -96,6 +109,43 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
                 flashPop: 0.12, chromaticAberration: 0.002, vignette: 0.7,
                 grainAmount: 0.16, grainChroma: 0.18, grainSize: 1.4, sharpen: 0.5
             )
+        case .partyFlash:
+            CCDRecipe(
+                whiteBalance: 6900, tint: 8, exposure: 0.25,
+                curve: [(0, 0.0), (0.18, 0.06), (0.5, 0.55), (0.8, 0.95), (1, 1)],
+                saturation: 1.2, contrast: 1.25,
+                red: (1.06, 0.0, 0.0), green: (0.0, 0.98, 0.0), blue: (0.0, 0.0, 1.0),
+                bias: (0.01, -0.01, 0.01),
+                bloomIntensity: 0.55, bloomRadius: 9,
+                halationIntensity: 0.2, halationColor: (1.0, 0.8, 0.7),
+                flashPop: 0.5, chromaticAberration: 0.0024, vignette: 1.1,
+                grainAmount: 0.18, grainChroma: 0.25, grainSize: 1.3, sharpen: 0.7
+            )
+        case .photobooth:
+            CCDRecipe(
+                whiteBalance: 5400, tint: -18, exposure: 0.2,
+                curve: [(0, 0.05), (0.25, 0.26), (0.5, 0.54), (0.75, 0.8), (1, 0.95)],
+                saturation: 0.8, contrast: 0.95,
+                red: (0.96, 0.04, 0.0), green: (0.02, 1.02, 0.02), blue: (0.0, 0.04, 0.95),
+                bias: (0.0, 0.02, 0.01),
+                bloomIntensity: 0.6, bloomRadius: 16,
+                halationIntensity: 0.15, halationColor: (0.85, 1.0, 0.9),
+                flashPop: 0.2, chromaticAberration: 0.0012, vignette: 0.45,
+                grainAmount: 0.12, grainChroma: 0.1, grainSize: 1.6, sharpen: 0.15
+            )
+        case .webcam03:
+            CCDRecipe(
+                whiteBalance: 6200, tint: -6, exposure: 0.1,
+                curve: [(0, 0.02), (0.25, 0.18), (0.5, 0.5), (0.75, 0.84), (1, 0.98)],
+                saturation: 0.75, contrast: 1.15,
+                red: (0.97, 0.03, 0.0), green: (0.03, 1.0, 0.0), blue: (0.0, 0.05, 0.98),
+                bias: (0.0, 0.01, 0.02),
+                bloomIntensity: 0.25, bloomRadius: 6,
+                halationIntensity: 0.1, halationColor: (0.9, 0.95, 1.0),
+                flashPop: 0.05, chromaticAberration: 0.003, vignette: 0.6,
+                grainAmount: 0.2, grainChroma: 0.45, grainSize: 1.2, sharpen: 0.9,
+                lowResolution: 0.3
+            )
         }
     }
 }
@@ -127,6 +177,8 @@ struct CCDRecipe: Sendable {
     var grainChroma: CGFloat
     var grainSize: CGFloat
     var sharpen: Float
+    /// Below 1 the image is rendered at this fraction of its size and scaled back up (webcam look).
+    var lowResolution: CGFloat = 1
 }
 
 // MARK: - Date stamp
@@ -165,6 +217,10 @@ struct RenderOptions: Sendable {
     var dateStamp: DateStampMode
     var watermark: Bool
     var date: Date = Date()
+    /// Effect strength from 0 (original) to 1 (full preset). Date stamp and watermark stay at full strength.
+    var intensity: Double = 1
+    /// Shifts the grain pattern; the live viewfinder changes it every frame so grain "dances" like real sensor noise.
+    var grainOffset: CGPoint = .zero
 }
 
 // MARK: - Engine
@@ -234,6 +290,16 @@ final class CCDFilterEngine: @unchecked Sendable {
         return context.jpegRepresentation(of: output, colorSpace: srgb, options: [key: quality])
     }
 
+    func makeCGImage(_ image: CIImage) -> CGImage? {
+        context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: srgb)
+    }
+
+    /// Renders a CIImage into a video frame buffer (used by the before/after clip exporter).
+    func render(_ image: CIImage, to buffer: CVPixelBuffer) {
+        let bounds = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        context.render(image, to: buffer, bounds: bounds, colorSpace: srgb)
+    }
+
     // MARK: Pipeline
 
     func process(_ input: CIImage, options: RenderOptions) -> CIImage {
@@ -244,7 +310,16 @@ final class CCDFilterEngine: @unchecked Sendable {
         // Effects are authored against a 1600 px reference so preview and export match.
         let scale = max(longest / 1600, 0.25)
         let recipe = options.preset.recipe
+        let original = image
+        let strength = min(max(options.intensity, 0), 1)
 
+        if recipe.lowResolution < 0.99 {
+            let factor = max(recipe.lowResolution, 0.05)
+            image = image.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: factor, y: factor))
+                .transformed(by: CGAffineTransform(scaleX: 1 / factor, y: 1 / factor))
+                .cropped(to: extent)
+        }
         image = whiteBalance(image, recipe: recipe)
         image = exposureAndColor(image, recipe: recipe)
         image = toneCurve(image, points: recipe.curve)
@@ -256,8 +331,15 @@ final class CCDFilterEngine: @unchecked Sendable {
         image = ccdSharpen(image, recipe: recipe, scale: scale)
         image = vignette(image, extent: extent, amount: recipe.vignette)
         image = image.applyingFilter("CIColorClamp").cropped(to: extent)
+        if strength < 0.999 {
+            let mix = CIFilter.dissolveTransition()
+            mix.inputImage = original
+            mix.targetImage = image
+            mix.time = Float(strength)
+            image = (mix.outputImage ?? image).cropped(to: extent)
+        }
         image = overlayStamps(on: image, extent: extent, options: options)
-        image = grain(image, extent: extent, recipe: recipe, scale: scale)
+        image = grain(image, extent: extent, recipe: recipe, scale: scale, strength: CGFloat(strength), offset: options.grainOffset)
         return image.cropped(to: extent)
     }
 
@@ -427,9 +509,16 @@ final class CCDFilterEngine: @unchecked Sendable {
     }
 
     /// Luma + chroma sensor noise, blended with soft light so it lives mostly in the midtones.
-    private func grain(_ image: CIImage, extent: CGRect, recipe: CCDRecipe, scale: CGFloat) -> CIImage {
-        guard recipe.grainAmount > 0, let random = CIFilter.randomGenerator().outputImage else { return image }
-        let a = recipe.grainAmount
+    private func grain(
+        _ image: CIImage,
+        extent: CGRect,
+        recipe: CCDRecipe,
+        scale: CGFloat,
+        strength: CGFloat,
+        offset: CGPoint
+    ) -> CIImage {
+        let a = recipe.grainAmount * strength
+        guard a > 0.001, let random = CIFilter.randomGenerator().outputImage else { return image }
         let c = min(max(recipe.grainChroma, 0), 1)
         let size = max(recipe.grainSize * scale, 1)
 
@@ -437,6 +526,7 @@ final class CCDFilterEngine: @unchecked Sendable {
         // CIRandomGenerator randomises alpha too; reading it as premultiplied colour would blow
         // pixels out to pure speckle, so make it opaque before the matrix touches it.
         let opaqueNoise = random
+            .transformed(by: CGAffineTransform(translationX: offset.x, y: offset.y))
             .transformed(by: CGAffineTransform(scaleX: size, y: size))
             .settingAlphaOne(in: extent)
         matrix.inputImage = opaqueNoise
@@ -505,8 +595,37 @@ final class CCDFilterEngine: @unchecked Sendable {
         return result
     }
 
-    /// Thread-safe CoreText + CoreGraphics renderer for glowing LCD text.
+    private static let textCacheLock = NSLock()
+    private static var textCache: [String: CGImage] = [:]
+
+    /// Cached wrapper: the live viewfinder draws the same date stamp every frame.
     static func makeGlowText(
+        _ text: String,
+        fontNames: [String],
+        size: CGFloat,
+        color: CGColor,
+        glow: CGColor,
+        glowRadius: CGFloat
+    ) -> CGImage? {
+        let key = "\(text)|\(fontNames.first ?? "")|\(Int(size.rounded()))|\(Int(glowRadius.rounded()))|\(color.alpha)"
+        textCacheLock.lock()
+        if let cached = textCache[key] {
+            textCacheLock.unlock()
+            return cached
+        }
+        textCacheLock.unlock()
+        let image = renderGlowText(text, fontNames: fontNames, size: size, color: color, glow: glow, glowRadius: glowRadius)
+        if let image {
+            textCacheLock.lock()
+            if textCache.count > 64 { textCache.removeAll() }
+            textCache[key] = image
+            textCacheLock.unlock()
+        }
+        return image
+    }
+
+    /// Thread-safe CoreText + CoreGraphics renderer for glowing LCD text.
+    private static func renderGlowText(
         _ text: String,
         fontNames: [String],
         size: CGFloat,

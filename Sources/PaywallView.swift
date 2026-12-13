@@ -41,8 +41,12 @@ struct PaywallView: View {
     }
 
     private let features: [Feature] = [
-        Feature(icon: "camera.filters", title: "ALL 4 2004 CAMERAS", detail: "Night Flash · Sunset CCD · Y2K Cyan"),
-        Feature(icon: "infinity", title: "UNLIMITED EXPORTS", detail: "Full 5MP saves & shares, forever"),
+        Feature(
+            icon: "camera.filters",
+            title: "ALL \(CCDPreset.allCases.count) 2004 CAMERAS",
+            detail: "Night Flash · Party Flash · Webcam '03 & more"
+        ),
+        Feature(icon: "infinity", title: "UNLIMITED EXPORTS", detail: "5MP photos, batch saves & before/after clips"),
         Feature(icon: "seal", title: "NO WATERMARK", detail: "Removes the CCD2004 corner mark"),
         Feature(icon: "lock.shield", title: "100% ON-DEVICE", detail: "Your photos never leave your phone")
     ]

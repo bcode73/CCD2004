@@ -56,6 +56,15 @@ final class StoreManager: ObservableObject {
         isPro || remainingFreeExports > 0 || countedExportTokens.contains(token)
     }
 
+    /// Free exports a batch would use (looks already exported this launch are free).
+    func exportsNeeded(for tokens: [String]) -> Int {
+        isPro ? 0 : Set(tokens).subtracting(countedExportTokens).count
+    }
+
+    func canExport(tokens: [String]) -> Bool {
+        isPro || exportsNeeded(for: tokens) <= remainingFreeExports
+    }
+
     func registerExport(token: String) {
         guard !isPro, !countedExportTokens.contains(token) else { return }
         countedExportTokens.insert(token)

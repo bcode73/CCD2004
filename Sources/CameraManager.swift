@@ -1,6 +1,8 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import MetalKit
+import CoreImage
 
 enum FlashSetting: String, CaseIterable {
     case auto
@@ -87,16 +89,25 @@ final class CameraManager: NSObject, ObservableObject {
     @Published private(set) var supportsUltraWide = false
     @Published private(set) var hasFlash = false
     @Published private(set) var isCapturing = false
+    @Published private(set) var position: CameraPosition = .back
 
     let session = AVCaptureSession()
+    /// Draws the live, preset-filtered viewfinder (see `LiveFilterView`).
+    let liveRenderer = LiveFrameRenderer()
 
     private let sessionQueue = DispatchQueue(label: "com.ccd2004.camera.session", qos: .userInitiated)
+    private let videoQueue = DispatchQueue(label: "com.ccd2004.camera.video", qos: .userInitiated)
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
     private var device: AVCaptureDevice?
+    private var currentInput: AVCaptureDeviceInput?
     private var isConfigured = false
     /// Device zoom factor that corresponds to the "1x" wide lens on virtual multi-camera devices.
     private var wideZoomFactor: CGFloat = 1
     private var inFlightCaptures: [Int64: PhotoCaptureProcessor] = [:]
+
+    private let optionsLock = NSLock()
+    private var liveOptionsStorage: RenderOptions?
 
     static var isSimulator: Bool {
         #if targetEnvironment(simulator)
@@ -104,6 +115,24 @@ final class CameraManager: NSObject, ObservableObject {
         #else
         return false
         #endif
+    }
+
+    /// Front camera has no LED, so flash ON/AUTO becomes a white "screen flash" handled by the UI.
+    var usesScreenFlash: Bool {
+        position == .front && flash != .off
+    }
+
+    /// Preset applied to every viewfinder frame. Pass nil for an unfiltered feed.
+    func setLiveOptions(_ options: RenderOptions?) {
+        optionsLock.lock()
+        liveOptionsStorage = options
+        optionsLock.unlock()
+    }
+
+    private var liveOptions: RenderOptions? {
+        optionsLock.lock()
+        defer { optionsLock.unlock() }
+        return liveOptionsStorage
     }
 
     // MARK: Lifecycle
@@ -136,6 +165,7 @@ final class CameraManager: NSObject, ObservableObject {
             if self.session.isRunning {
                 self.session.stopRunning()
             }
+            self.liveRenderer.clear()
             self.publish { manager in
                 if manager.status == .running { manager.status = .idle }
             }
@@ -165,13 +195,14 @@ final class CameraManager: NSObject, ObservableObject {
         session.beginConfiguration()
         session.sessionPreset = .photo
 
-        guard let camera = Self.bestBackCamera(),
+        guard let camera = Self.camera(for: .back),
               let input = try? AVCaptureDeviceInput(device: camera),
               session.canAddInput(input) else {
             session.commitConfiguration()
             return
         }
         session.addInput(input)
+        currentInput = input
 
         guard session.canAddOutput(photoOutput) else {
             session.removeInput(input)
@@ -180,12 +211,34 @@ final class CameraManager: NSObject, ObservableObject {
         }
         session.addOutput(photoOutput)
         photoOutput.maxPhotoQualityPrioritization = .quality
-        if let connection = photoOutput.connection(with: .video),
-           connection.isVideoRotationAngleSupported(90) {
-            connection.videoRotationAngle = 90
+
+        videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
         }
+        configureConnections(mirrored: false)
         session.commitConfiguration()
 
+        adopt(camera, position: .back)
+    }
+
+    private func configureConnections(mirrored: Bool) {
+        let connections = [photoOutput.connection(with: .video), videoOutput.connection(with: .video)].compactMap { $0 }
+        for connection in connections {
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = mirrored
+            }
+        }
+    }
+
+    /// Records the active device and publishes what it can do.
+    private func adopt(_ camera: AVCaptureDevice, position: CameraPosition) {
         device = camera
         let ultraWide = camera.deviceType == .builtInTripleCamera || camera.deviceType == .builtInDualWideCamera
         if ultraWide, let switchOver = camera.virtualDeviceSwitchOverVideoZoomFactors.first {
@@ -194,23 +247,25 @@ final class CameraManager: NSObject, ObservableObject {
             wideZoomFactor = 1
         }
         applyZoom(.one, on: camera)
-
         let flashAvailable = camera.hasFlash
         publish {
+            $0.position = position
             $0.supportsUltraWide = ultraWide
             $0.hasFlash = flashAvailable
         }
     }
 
-    private static func bestBackCamera() -> AVCaptureDevice? {
-        let priority: [AVCaptureDevice.DeviceType] = [
-            .builtInTripleCamera,
-            .builtInDualWideCamera,
-            .builtInDualCamera,
-            .builtInWideAngleCamera
-        ]
+    private static func camera(for position: CameraPosition) -> AVCaptureDevice? {
+        let priority: [AVCaptureDevice.DeviceType]
+        switch position {
+        case .back:
+            priority = [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
+        case .front:
+            priority = [.builtInWideAngleCamera, .builtInTrueDepthCamera]
+        }
+        let avPosition: AVCaptureDevice.Position = position == .back ? .back : .front
         for type in priority {
-            if let device = AVCaptureDevice.default(type, for: .video, position: .back) {
+            if let device = AVCaptureDevice.default(type, for: .video, position: avPosition) {
                 return device
             }
         }
@@ -221,6 +276,37 @@ final class CameraManager: NSObject, ObservableObject {
 
     func cycleFlash() {
         flash = flash.next
+    }
+
+    /// Flips between the back camera and the selfie camera.
+    func switchCamera() {
+        if Self.isSimulator {
+            position = position == .back ? .front : .back
+            zoom = .one
+            return
+        }
+        let target: CameraPosition = position == .back ? .front : .back
+        sessionQueue.async { [weak self] in
+            guard let self, self.isConfigured,
+                  let camera = Self.camera(for: target),
+                  let newInput = try? AVCaptureDeviceInput(device: camera) else { return }
+            self.liveRenderer.clear()
+            self.session.beginConfiguration()
+            if let old = self.currentInput {
+                self.session.removeInput(old)
+            }
+            if self.session.canAddInput(newInput) {
+                self.session.addInput(newInput)
+                self.currentInput = newInput
+            } else if let old = self.currentInput, self.session.canAddInput(old) {
+                self.session.addInput(old)
+                self.session.commitConfiguration()
+                return
+            }
+            self.configureConnections(mirrored: target == .front)
+            self.session.commitConfiguration()
+            self.adopt(camera, position: target)
+        }
     }
 
     func setZoom(_ level: ZoomLevel) {
@@ -277,18 +363,16 @@ final class CameraManager: NSObject, ObservableObject {
         }
         isCapturing = true
         let flashMode = flash.avMode
+        let isFront = position == .front
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
             let settings = AVCapturePhotoSettings()
-            if self.photoOutput.supportedFlashModes.contains(flashMode) {
+            if !isFront && self.photoOutput.supportedFlashModes.contains(flashMode) {
                 settings.flashMode = flashMode
             }
             settings.photoQualityPrioritization = .balanced
-            if let connection = self.photoOutput.connection(with: .video),
-               connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
+            self.configureConnections(mirrored: isFront)
 
             let id = settings.uniqueID
             let processor = PhotoCaptureProcessor { [weak self] result in
@@ -360,6 +444,132 @@ final class CameraManager: NSObject, ObservableObject {
     }
 }
 
+// MARK: - Live filtered frames
+
+extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        var image = CIImage(cvPixelBuffer: pixelBuffer)
+        // Filter at viewfinder resolution so the full CCD chain runs in real time.
+        let longest = max(image.extent.width, image.extent.height)
+        let target: CGFloat = 720
+        if longest > target {
+            let scale = target / longest
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        if var options = liveOptions {
+            options.grainOffset = CGPoint(x: CGFloat(Int.random(in: 0..<997)), y: CGFloat(Int.random(in: 0..<997)))
+            image = CCDFilterEngine.shared.process(image, options: options)
+        }
+        liveRenderer.enqueue(image)
+    }
+}
+
+enum CameraPosition: Equatable {
+    case back
+    case front
+}
+
+// MARK: - Metal viewfinder
+
+/// Receives filtered frames from the capture queue and draws the newest one into an MTKView.
+final class LiveFrameRenderer: NSObject, MTKViewDelegate {
+    let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
+    private let context: CIContext?
+    private let colorSpace: CGColorSpace
+    private let lock = NSLock()
+    private var latest: CIImage?
+    private var hasNewFrame = false
+
+    override init() {
+        let metalDevice = MTLCreateSystemDefaultDevice()
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        device = metalDevice
+        commandQueue = metalDevice?.makeCommandQueue()
+        colorSpace = space
+        if let metalDevice {
+            context = CIContext(mtlDevice: metalDevice, options: [
+                .workingColorSpace: space,
+                .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
+                .cacheIntermediates: false
+            ])
+        } else {
+            context = nil
+        }
+        super.init()
+    }
+
+    var isAvailable: Bool { context != nil }
+
+    func enqueue(_ image: CIImage) {
+        lock.lock()
+        latest = image
+        hasNewFrame = true
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        latest = nil
+        hasNewFrame = true
+        lock.unlock()
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        lock.lock()
+        let image = latest
+        let isNew = hasNewFrame
+        hasNewFrame = false
+        lock.unlock()
+
+        guard isNew,
+              let context,
+              let commandQueue,
+              let drawable = view.currentDrawable,
+              let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+
+        let size = view.drawableSize
+        let bounds = CGRect(origin: .zero, size: size)
+        var frame = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: bounds)
+        if let image, image.extent.width > 0, image.extent.height > 0 {
+            // Aspect-fill the drawable, centred.
+            let scale = max(size.width / image.extent.width, size.height / image.extent.height)
+            var scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let dx = (size.width - scaled.extent.width) / 2 - scaled.extent.minX
+            let dy = (size.height - scaled.extent.height) / 2 - scaled.extent.minY
+            scaled = scaled.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+            frame = scaled.cropped(to: bounds).composited(over: frame)
+        }
+        context.render(frame, to: drawable.texture, commandBuffer: commandBuffer, bounds: bounds, colorSpace: colorSpace)
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
+    }
+}
+
+/// SwiftUI wrapper for the live CCD viewfinder.
+struct LiveFilterView: UIViewRepresentable {
+    let renderer: LiveFrameRenderer
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.framebufferOnly = false
+        view.colorPixelFormat = .bgra8Unorm
+        view.preferredFramesPerSecond = 30
+        view.enableSetNeedsDisplay = false
+        view.isPaused = false
+        view.autoResizeDrawable = true
+        view.backgroundColor = .black
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.delegate = renderer
+        return view
+    }
+
+    func updateUIView(_ uiView: MTKView, context: Context) {}
+}
+
 // MARK: - Capture delegate
 
 private final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
@@ -382,7 +592,7 @@ private final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelega
     }
 }
 
-// MARK: - Live preview
+// MARK: - Plain preview (fallback when Metal is unavailable)
 
 struct CameraPreviewView: UIViewRepresentable {
     let session: AVCaptureSession

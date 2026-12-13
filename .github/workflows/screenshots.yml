@@ -106,8 +106,14 @@ jobs:
           shot 06-sunsetccd    9 -CCDDemoScreen edited -CCDDemoPreset sunsetCCD -CCDDemoPro YES -CCDDemoExport YES
           shot 07-y2kcyan      9 -CCDDemoScreen edited -CCDDemoPreset y2kCyan -CCDDemoPro YES -CCDDemoExport YES
           shot 08-paywall      6 -CCDDemoScreen paywall
+          shot 09-partyflash   9 -CCDDemoScreen edited -CCDDemoPreset partyFlash -CCDDemoPro YES -CCDDemoExport YES
+          shot 10-photobooth   9 -CCDDemoScreen edited -CCDDemoPreset photobooth -CCDDemoPro YES -CCDDemoExport YES
+          shot 11-webcam03     9 -CCDDemoScreen edited -CCDDemoPreset webcam03 -CCDDemoPro YES -CCDDemoExport YES
+          shot 12-strength50   9 -CCDDemoScreen edited -CCDDemoPreset nightFlash -CCDDemoPro YES -CCDDemoIntensity 0.5
+          shot 13-clip        25 -CCDDemoScreen edited -CCDDemoPreset cyber04 -CCDDemoClip YES
           xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
           cp "$APP_DATA"/Documents/export-*.jpg shots/ 2>/dev/null || true
+          cp "$APP_DATA"/Documents/clip-*.mp4 shots/ 2>/dev/null || true
           ls -la shots
 
       - name: Upload artifact
