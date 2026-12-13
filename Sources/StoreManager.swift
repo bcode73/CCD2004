@@ -23,6 +23,8 @@ final class StoreManager: ObservableObject {
     private var updatesTask: Task<Void, Never>?
     /// Exports already counted this launch (same photo + same look exported twice only counts once).
     private var countedExportTokens = Set<String>()
+    /// Only ever set by `demoUnlock()` in Debug builds.
+    private var demoUnlocked = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -154,9 +156,17 @@ final class StoreManager: ObservableObject {
     }
 
     private func setPro(_ value: Bool) {
-        isPro = value
+        isPro = value || demoUnlocked
         defaults.set(value, forKey: Self.proCacheKey)
     }
+
+    #if DEBUG
+    /// Debug-only: lets the screenshot workflow show Pro presets without a purchase.
+    func demoUnlock() {
+        demoUnlocked = true
+        isPro = true
+    }
+    #endif
 
     private func checkVerified<T>(_ result: VerificationResult<T>) throws -> T {
         switch result {

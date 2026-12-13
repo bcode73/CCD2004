@@ -1,0 +1,129 @@
+name: Simulator screenshots
+
+# Builds a Debug app, runs it in the iPhone Simulator in several demo states,
+# and pushes the screenshots + full-size filtered exports to the `screenshots` branch.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "project.yml"
+      - ".github/workflows/screenshots.yml"
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  screenshots:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      BUNDLE_ID: com.ccd2004.app
+      DEMO_PHOTO_URL: https://github.com/ultralytics/assets/releases/download/v0.0.0/bus.jpg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Pick and boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          found = []
+          for runtime, items in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              for d in items:
+                  n = d["name"]
+                  if n.startswith("iPhone") and "Pro" in n and "Max" not in n:
+                      found.append((runtime, n, d["udid"]))
+          if not found:
+              for runtime, items in devices.items():
+                  if "iOS" in runtime:
+                      found += [(runtime, d["name"], d["udid"]) for d in items if d["name"].startswith("iPhone")]
+          found.sort()
+          print(found[-1][2])
+          ')
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularMode active --cellularBars 4 --wifiBars 3
+          xcrun simctl ui "$UDID" appearance dark
+
+      - name: Build for simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project CCD2004.xcodeproj \
+            -scheme CCD2004 \
+            -configuration Debug \
+            -destination "id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee "$RUNNER_TEMP/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+          xcrun simctl install "$UDID" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/CCD2004.app"
+
+      - name: Add demo photo
+        run: |
+          curl -sfL "$DEMO_PHOTO_URL" -o "$RUNNER_TEMP/demo.jpg" || echo "Demo photo download failed; the app falls back to its generated test shot."
+          DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
+          mkdir -p "$DATA/Documents"
+          if [ -f "$RUNNER_TEMP/demo.jpg" ]; then cp "$RUNNER_TEMP/demo.jpg" "$DATA/Documents/demo.jpg"; fi
+          echo "APP_DATA=$DATA" >> "$GITHUB_ENV"
+
+      - name: Capture screens
+        run: |
+          mkdir -p shots
+          shot() {
+            local name="$1"; local wait="$2"; shift 2
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID" "$@"
+            sleep "$wait"
+            xcrun simctl io "$UDID" screenshot "shots/$name.png"
+            echo "captured $name"
+          }
+          shot 01-import       5 -CCDDemoScreen import
+          shot 02-live         5 -CCDDemoScreen live
+          shot 03-cyber04      9 -CCDDemoScreen edited -CCDDemoPreset cyber04 -CCDDemoExport YES
+          shot 04-compare      9 -CCDDemoScreen compare -CCDDemoPreset cyber04
+          shot 05-nightflash   9 -CCDDemoScreen edited -CCDDemoPreset nightFlash -CCDDemoPro YES -CCDDemoExport YES
+          shot 06-sunsetccd    9 -CCDDemoScreen edited -CCDDemoPreset sunsetCCD -CCDDemoPro YES -CCDDemoExport YES
+          shot 07-y2kcyan      9 -CCDDemoScreen edited -CCDDemoPreset y2kCyan -CCDDemoPro YES -CCDDemoExport YES
+          shot 08-paywall      6 -CCDDemoScreen paywall
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+          cp "$APP_DATA"/Documents/export-*.jpg shots/ 2>/dev/null || true
+          ls -la shots
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+
+      - name: Publish to screenshots branch
+        run: |
+          SRC_SHA="$GITHUB_SHA"
+          cd shots
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b screenshots
+          git add -A
+          git commit -q -m "Simulator screenshots for $SRC_SHA"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" screenshots

@@ -297,7 +297,46 @@ struct CameraStudioView: View {
         .onChange(of: vm.mode) { _, _ in syncCamera() }
         .onChange(of: vm.hasPhoto) { _, _ in syncCamera() }
         .onChange(of: scenePhase) { _, _ in syncCamera() }
+        #if DEBUG
+        .task { await applyDemoLaunchArguments() }
+        #endif
     }
+
+    #if DEBUG
+    /// Debug-only demo states for automated Simulator screenshots, driven by launch arguments:
+    /// `-CCDDemoScreen import|live|edited|compare|paywall`, `-CCDDemoPreset <rawValue>`,
+    /// `-CCDDemoPro YES`, `-CCDDemoExport YES`. A photo at Documents/demo.jpg is used if present.
+    private func applyDemoLaunchArguments() async {
+        let defaults = UserDefaults.standard
+        guard let screen = defaults.string(forKey: "CCDDemoScreen") else { return }
+        if defaults.bool(forKey: "CCDDemoPro") {
+            store.demoUnlock()
+        }
+        if let raw = defaults.string(forKey: "CCDDemoPreset"), let preset = CCDPreset(rawValue: raw) {
+            vm.preset = preset
+        }
+        switch screen {
+        case "live":
+            vm.mode = .live
+        case "edited", "compare":
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let demoURL = documents.appendingPathComponent("demo.jpg")
+            guard let data = (try? Data(contentsOf: demoURL)) ?? CameraManager.makeSimulatorTestShot() else { return }
+            await vm.ingest(data: data)
+            if screen == "compare" {
+                vm.showingOriginal = true
+            }
+            if defaults.bool(forKey: "CCDDemoExport"), let jpeg = await vm.renderExportJPEG() {
+                let name = "export-\(vm.preset.rawValue).jpg"
+                try? jpeg.write(to: documents.appendingPathComponent(name), options: .atomic)
+            }
+        case "paywall":
+            paywallReason = .lockedPreset
+        default:
+            break
+        }
+    }
+    #endif
 
     // MARK: Top bar
 
