@@ -74,3 +74,16 @@ All builds run on GitHub's hosted macOS runners (free for public repos). Every p
    | `APPSTORE_API_PRIVATE_KEY` | full text of the `.p8` file, including the BEGIN/END lines |
 
 The `signing\` folder is git-ignored; back it up privately. The certificate is valid for a year.
+
+## Website (privacy, terms, support)
+
+Live at **https://ccd2004.samsec-studio.com** (`/privacy`, `/terms`, `/support`). The static pages live in
+`site/`; `scripts/build_site_worker.py` bundles them into a single Cloudflare Worker and
+`scripts/deploy-site.sh` uploads it as Worker `ccd2004-site` and attaches the custom domain:
+
+```bash
+CLOUDFLARE_API_TOKEN=... ./scripts/deploy-site.sh   # Git Bash on Windows works too
+```
+
+App Store Connect fields: Privacy Policy URL `https://ccd2004.samsec-studio.com/privacy`,
+Support URL `https://ccd2004.samsec-studio.com/support`, Marketing URL `https://ccd2004.samsec-studio.com`.

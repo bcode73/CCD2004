@@ -57,6 +57,7 @@ struct PaywallView: View {
                     featureList
                     presetRow
                     purchaseSection
+                    legalLinks
                     finePrint
                 }
                 .padding(.horizontal, 20)
@@ -302,12 +303,31 @@ struct PaywallView: View {
         }
     }
 
+    private var legalLinks: some View {
+        HStack(spacing: 18) {
+            Link("Privacy Policy", destination: AppLinks.privacy)
+            Link("Terms of Use", destination: AppLinks.terms)
+            Link("Support", destination: AppLinks.support)
+        }
+        .font(Theme.mono(11, weight: .semibold))
+        .tint(Theme.silver)
+        .foregroundStyle(Theme.silver.opacity(0.8))
+    }
+
     private var finePrint: some View {
         Text("\(store.displayPrice) one-time purchase, charged to your Apple ID. Unlocks all presets, unlimited exports and removes the watermark on this Apple ID. Free tier includes CYBER '04 and \(StoreManager.freeExportLimit) exports.")
             .font(Theme.mono(9, weight: .regular))
             .foregroundStyle(Theme.silver.opacity(0.45))
             .multilineTextAlignment(.center)
     }
+}
+
+/// Public website for the app (privacy policy, terms of use, support).
+enum AppLinks {
+    static let website = URL(string: "https://ccd2004.samsec-studio.com")!
+    static let privacy = URL(string: "https://ccd2004.samsec-studio.com/privacy")!
+    static let terms = URL(string: "https://ccd2004.samsec-studio.com/terms")!
+    static let support = URL(string: "https://ccd2004.samsec-studio.com/support")!
 }
 
 /// Tiny 2004-style battery indicator.
