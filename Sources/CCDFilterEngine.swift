@@ -50,51 +50,51 @@ enum CCDPreset: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .cyber04:
             CCDRecipe(
-                whiteBalance: 7300, tint: 6, exposure: 0.15,
-                curve: [(0, 0.03), (0.25, 0.21), (0.5, 0.53), (0.75, 0.84), (1, 1)],
-                saturation: 1.14, contrast: 1.07,
-                red: (1.04, 0.02, 0.0), green: (0.0, 1.0, 0.0), blue: (0.0, 0.02, 0.94),
-                bias: (0.0, 0.0, 0.012),
-                bloomIntensity: 0.45, bloomRadius: 8,
-                halationIntensity: 0.28, halationColor: (1.0, 0.55, 0.28),
-                flashPop: 0.22, chromaticAberration: 0.0018, vignette: 0.55,
-                grainAmount: 0.10, grainChroma: 0.25, grainSize: 1.2, sharpen: 0.5
+                whiteBalance: 7200, tint: 6, exposure: 0.12,
+                curve: [(0, 0.01), (0.25, 0.2), (0.5, 0.52), (0.75, 0.85), (1, 1)],
+                saturation: 1.16, contrast: 1.1,
+                red: (1.04, 0.02, 0.0), green: (0.0, 1.0, 0.0), blue: (0.0, 0.02, 0.95),
+                bias: (0.0, 0.0, 0.008),
+                bloomIntensity: 0.35, bloomRadius: 8,
+                halationIntensity: 0.24, halationColor: (1.0, 0.55, 0.28),
+                flashPop: 0.18, chromaticAberration: 0.0016, vignette: 0.5,
+                grainAmount: 0.14, grainChroma: 0.15, grainSize: 1.2, sharpen: 0.5
             )
         case .nightFlash:
             CCDRecipe(
-                whiteBalance: 6000, tint: -4, exposure: 0.3,
-                curve: [(0, 0.0), (0.2, 0.11), (0.5, 0.55), (0.8, 0.93), (1, 1)],
-                saturation: 0.95, contrast: 1.18,
-                red: (1.02, 0.0, 0.0), green: (0.0, 1.0, 0.02), blue: (0.0, 0.04, 1.06),
-                bias: (-0.02, 0.0, 0.035),
-                bloomIntensity: 0.6, bloomRadius: 10,
-                halationIntensity: 0.16, halationColor: (1.0, 0.9, 0.8),
-                flashPop: 0.45, chromaticAberration: 0.0026, vignette: 0.9,
-                grainAmount: 0.24, grainChroma: 0.5, grainSize: 1.6, sharpen: 0.7
+                whiteBalance: 6000, tint: -4, exposure: 0.22,
+                curve: [(0, 0.0), (0.2, 0.1), (0.5, 0.53), (0.8, 0.93), (1, 1)],
+                saturation: 0.95, contrast: 1.2,
+                red: (1.02, 0.0, 0.0), green: (0.0, 1.0, 0.02), blue: (0.0, 0.04, 1.05),
+                bias: (-0.015, 0.0, 0.025),
+                bloomIntensity: 0.45, bloomRadius: 10,
+                halationIntensity: 0.14, halationColor: (1.0, 0.9, 0.8),
+                flashPop: 0.32, chromaticAberration: 0.0022, vignette: 0.8,
+                grainAmount: 0.26, grainChroma: 0.3, grainSize: 1.5, sharpen: 0.6
             )
         case .sunsetCCD:
             CCDRecipe(
-                whiteBalance: 8300, tint: 10, exposure: 0.1,
-                curve: [(0, 0.06), (0.25, 0.27), (0.5, 0.55), (0.75, 0.82), (1, 0.97)],
-                saturation: 1.08, contrast: 1.0,
-                red: (1.08, 0.04, 0.0), green: (0.02, 1.0, 0.0), blue: (0.0, 0.0, 0.86),
-                bias: (0.02, 0.01, 0.0),
-                bloomIntensity: 0.5, bloomRadius: 14,
-                halationIntensity: 0.55, halationColor: (1.0, 0.55, 0.25),
-                flashPop: 0.12, chromaticAberration: 0.0015, vignette: 0.6,
-                grainAmount: 0.12, grainChroma: 0.2, grainSize: 1.3, sharpen: 0.3
+                whiteBalance: 8200, tint: 10, exposure: 0.08,
+                curve: [(0, 0.025), (0.25, 0.23), (0.5, 0.54), (0.75, 0.83), (1, 0.98)],
+                saturation: 1.1, contrast: 1.04,
+                red: (1.08, 0.04, 0.0), green: (0.02, 1.0, 0.0), blue: (0.0, 0.0, 0.87),
+                bias: (0.015, 0.008, 0.0),
+                bloomIntensity: 0.4, bloomRadius: 14,
+                halationIntensity: 0.45, halationColor: (1.0, 0.55, 0.25),
+                flashPop: 0.1, chromaticAberration: 0.0014, vignette: 0.55,
+                grainAmount: 0.14, grainChroma: 0.12, grainSize: 1.3, sharpen: 0.3
             )
         case .y2kCyan:
             CCDRecipe(
-                whiteBalance: 5600, tint: -12, exposure: 0.05,
-                curve: [(0, 0.04), (0.25, 0.2), (0.5, 0.5), (0.75, 0.8), (1, 0.96)],
-                saturation: 0.85, contrast: 1.1,
-                red: (0.9, 0.04, 0.0), green: (0.02, 1.0, 0.04), blue: (0.0, 0.08, 1.08),
-                bias: (-0.02, 0.02, 0.05),
-                bloomIntensity: 0.35, bloomRadius: 9,
-                halationIntensity: 0.2, halationColor: (0.5, 0.9, 1.0),
-                flashPop: 0.15, chromaticAberration: 0.0022, vignette: 0.75,
-                grainAmount: 0.14, grainChroma: 0.3, grainSize: 1.4, sharpen: 0.5
+                whiteBalance: 5600, tint: -12, exposure: 0.04,
+                curve: [(0, 0.015), (0.25, 0.19), (0.5, 0.5), (0.75, 0.81), (1, 0.97)],
+                saturation: 0.88, contrast: 1.12,
+                red: (0.9, 0.04, 0.0), green: (0.02, 1.0, 0.04), blue: (0.0, 0.08, 1.07),
+                bias: (-0.02, 0.015, 0.035),
+                bloomIntensity: 0.3, bloomRadius: 9,
+                halationIntensity: 0.18, halationColor: (0.5, 0.9, 1.0),
+                flashPop: 0.12, chromaticAberration: 0.002, vignette: 0.7,
+                grainAmount: 0.16, grainChroma: 0.18, grainSize: 1.4, sharpen: 0.5
             )
         }
     }
@@ -434,7 +434,12 @@ final class CCDFilterEngine: @unchecked Sendable {
         let size = max(recipe.grainSize * scale, 1)
 
         let matrix = CIFilter.colorMatrix()
-        matrix.inputImage = random.transformed(by: CGAffineTransform(scaleX: size, y: size))
+        // CIRandomGenerator randomises alpha too; reading it as premultiplied colour would blow
+        // pixels out to pure speckle, so make it opaque before the matrix touches it.
+        let opaqueNoise = random
+            .transformed(by: CGAffineTransform(scaleX: size, y: size))
+            .settingAlphaOne(in: extent)
+        matrix.inputImage = opaqueNoise
         matrix.rVector = CIVector(x: a * c, y: a * (1 - c), z: 0, w: 0)
         matrix.gVector = CIVector(x: 0, y: a, z: 0, w: 0)
         matrix.bVector = CIVector(x: 0, y: a * (1 - c), z: a * c, w: 0)
