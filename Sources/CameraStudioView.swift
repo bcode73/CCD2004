@@ -85,18 +85,26 @@ final class StudioViewModel: ObservableObject {
     private func load(_ item: PhotosPickerItem) {
         isLoadingPhoto = true
         Task {
-            do {
-                if let data = try await item.loadTransferable(type: Data.self) {
-                    await ingest(data: data)
-                } else {
-                    errorMessage = "That photo couldn't be read. Try a different one."
-                }
-            } catch {
-                errorMessage = "That photo couldn't be imported: \(error.localizedDescription)"
+            if let data = await Self.loadImageData(from: item) {
+                await ingest(data: data)
+            } else {
+                errorMessage = "That photo couldn't be loaded. If it's stored in iCloud, open it in Photos once so it downloads, then try again."
             }
             isLoadingPhoto = false
             pickerItem = nil
         }
+    }
+
+    /// Tries several representations, because a single `Data` request fails for some
+    /// HEIC / iCloud / edited items with `TransferableSupportError`.
+    private static func loadImageData(from item: PhotosPickerItem) async -> Data? {
+        if let file = try? await item.loadTransferable(type: PickedImageFile.self) {
+            return file.data
+        }
+        if let data = try? await item.loadTransferable(type: Data.self) {
+            return data
+        }
+        return nil
     }
 
     /// Decodes captured or imported photo data and starts a new editing session.
@@ -177,6 +185,24 @@ final class StudioViewModel: ObservableObject {
             try? await Task.sleep(for: .seconds(1.8))
             guard !Task.isCancelled else { return }
             toast = nil
+        }
+    }
+}
+
+// MARK: - Import helpers
+
+/// Receives a picked photo as a file (the most reliable path for HEIC and iCloud items),
+/// falling back to an in-memory image representation.
+struct PickedImageFile: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            // The received file is temporary, so read it before returning.
+            PickedImageFile(data: try Data(contentsOf: received.file))
+        }
+        DataRepresentation(importedContentType: .image) { data in
+            PickedImageFile(data: data)
         }
     }
 }
@@ -268,7 +294,12 @@ struct CameraStudioView: View {
             }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: vm.toast)
-        .photosPicker(isPresented: $showPicker, selection: $vm.pickerItem, matching: .images)
+        .photosPicker(
+            isPresented: $showPicker,
+            selection: $vm.pickerItem,
+            matching: .images,
+            preferredItemEncoding: .compatible
+        )
         .sheet(item: $paywallReason) { reason in
             PaywallView(reason: reason)
                 .environmentObject(store)

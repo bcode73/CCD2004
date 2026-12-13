@@ -84,7 +84,7 @@ final class StoreManager: ObservableObject {
             await loadProducts()
         }
         guard let product else {
-            lastError = "The App Store isn't reachable right now. Check your connection and try again."
+            lastError = "CCD2004 Pro isn't available from the App Store right now. Please try again in a little while."
             return false
         }
 
