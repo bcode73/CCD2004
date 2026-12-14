@@ -106,6 +106,12 @@ final class CameraManager: NSObject, ObservableObject {
     private var wideZoomFactor: CGFloat = 1
     private var inFlightCaptures: [Int64: PhotoCaptureProcessor] = [:]
 
+    /// Tracks how the phone is held so photos shot in landscape are saved in landscape.
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    #if DEBUG
+    private var demoFeedTimer: DispatchSourceTimer?
+    #endif
+
     private let optionsLock = NSLock()
     private var liveOptionsStorage: RenderOptions?
 
@@ -139,6 +145,12 @@ final class CameraManager: NSObject, ObservableObject {
 
     func start() {
         if Self.isSimulator {
+            #if DEBUG
+            if startDemoFeedIfRequested() {
+                publish { $0.status = .running }
+                return
+            }
+            #endif
             publish { $0.status = .simulator }
             return
         }
@@ -160,6 +172,12 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func stop() {
+        #if DEBUG
+        videoQueue.async { [weak self] in
+            self?.demoFeedTimer?.cancel()
+            self?.demoFeedTimer = nil
+        }
+        #endif
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if self.session.isRunning {
@@ -247,6 +265,7 @@ final class CameraManager: NSObject, ObservableObject {
             wideZoomFactor = 1
         }
         applyZoom(.one, on: camera)
+        rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
         let flashAvailable = camera.hasFlash
         publish {
             $0.position = position
@@ -373,6 +392,11 @@ final class CameraManager: NSObject, ObservableObject {
             }
             settings.photoQualityPrioritization = .balanced
             self.configureConnections(mirrored: isFront)
+            if let angle = self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture,
+               let connection = self.photoOutput.connection(with: .video),
+               connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
 
             let id = settings.uniqueID
             let processor = PhotoCaptureProcessor { [weak self] result in
@@ -449,7 +473,12 @@ final class CameraManager: NSObject, ObservableObject {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        var image = CIImage(cvPixelBuffer: pixelBuffer)
+        deliverLiveFrame(CIImage(cvPixelBuffer: pixelBuffer))
+    }
+
+    /// Runs one viewfinder frame through the live preset and hands it to the Metal view.
+    fileprivate func deliverLiveFrame(_ frame: CIImage) {
+        var image = frame
         // Filter at viewfinder resolution so the full CCD chain runs in real time.
         let longest = max(image.extent.width, image.extent.height)
         let target: CGFloat = 720
@@ -464,6 +493,31 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         liveRenderer.enqueue(image)
     }
 }
+
+#if DEBUG
+extension CameraManager {
+    /// Simulator-only: with `-CCDDemoLiveFeed YES`, Documents/demo.jpg is fed through the
+    /// live pipeline at 15 fps so the filtered viewfinder can be screenshotted.
+    fileprivate func startDemoFeedIfRequested() -> Bool {
+        guard UserDefaults.standard.bool(forKey: "CCDDemoLiveFeed") else { return false }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let data = try? Data(contentsOf: documents.appendingPathComponent("demo.jpg")),
+              let cgImage = CCDFilterEngine.decode(data: data, maxPixelSize: 1280) else { return false }
+        let frame = CIImage(cgImage: cgImage)
+        videoQueue.async { [weak self] in
+            guard let self, self.demoFeedTimer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.videoQueue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(66))
+            timer.setEventHandler { [weak self] in
+                self?.deliverLiveFrame(frame)
+            }
+            self.demoFeedTimer = timer
+            timer.resume()
+        }
+        return true
+    }
+}
+#endif
 
 enum CameraPosition: Equatable {
     case back

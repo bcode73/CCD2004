@@ -121,21 +121,27 @@ final class StudioViewModel: ObservableObject {
             loadingLabel = nil
             isLoadingPhoto = false
             pickerItems = []
-            guard let first = loaded.first else {
+            guard !loaded.isEmpty else {
                 errorMessage = total > 1
                     ? "Those photos couldn't be loaded. If they're stored in iCloud, open them in Photos once so they download, then try again."
                     : "That photo couldn't be loaded. If it's stored in iCloud, open it in Photos once so it downloads, then try again."
                 return
             }
-            let ids = loaded.map { _ in UUID() }
-            batch = loaded.count > 1 ? loaded : []
-            batchIDs = loaded.count > 1 ? ids : []
-            batchIndex = 0
-            await ingest(data: first, id: ids[0], keepBatch: true)
+            await open(loaded)
             if loaded.count < total {
                 showToast("\(total - loaded.count) PHOTO\(total - loaded.count == 1 ? "" : "S") SKIPPED")
             }
         }
+    }
+
+    /// Starts an editing session with one photo, or a batch when several were picked.
+    func open(_ photos: [Data]) async {
+        guard let first = photos.first else { return }
+        let ids = photos.map { _ in UUID() }
+        batch = photos.count > 1 ? photos : []
+        batchIDs = photos.count > 1 ? ids : []
+        batchIndex = 0
+        await ingest(data: first, id: ids[0], keepBatch: true)
     }
 
     /// Moves through a multi-photo import (offset -1 / +1).
@@ -245,18 +251,10 @@ final class StudioViewModel: ObservableObject {
         }.value
     }
 
-    /// Full-resolution JPEG of one photo of a batch import, with the current look.
-    func renderBatchJPEG(at index: Int) async -> Data? {
-        guard batch.indices.contains(index) else { return nil }
-        let data = batch[index]
-        let options = renderOptions
-        let engine = self.engine
-        return await Task.detached(priority: .userInitiated) { () -> Data? in
-            guard let full = CCDFilterEngine.decode(data: data, maxPixelSize: CCDFilterEngine.exportMaxPixel) else {
-                return nil
-            }
-            return engine.renderJPEG(full, options: options)
-        }.value
+    /// Freezes the batch and the current look, so changing presets or photos mid-save can't mix looks.
+    func makeBatchJob() -> BatchExportJob? {
+        guard isBatch else { return nil }
+        return BatchExportJob(photos: batch, tokens: batchTokens, options: renderOptions)
     }
 
     /// 6-second vertical before/after video of the current photo.
@@ -288,6 +286,27 @@ final class StudioViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             toast = nil
         }
+    }
+}
+
+/// A snapshot of a batch import to be saved with one look.
+struct BatchExportJob: Sendable {
+    let photos: [Data]
+    let tokens: [String]
+    let options: RenderOptions
+
+    var count: Int { photos.count }
+
+    /// Full-resolution JPEG of one photo of the batch.
+    func renderJPEG(at index: Int) async -> Data? {
+        let data = photos[index]
+        let options = self.options
+        return await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let full = CCDFilterEngine.decode(data: data, maxPixelSize: CCDFilterEngine.exportMaxPixel) else {
+                return nil
+            }
+            return CCDFilterEngine.shared.renderJPEG(full, options: options)
+        }.value
     }
 }
 
@@ -484,6 +503,19 @@ struct CameraStudioView: View {
         switch screen {
         case "live":
             vm.mode = .live
+        case "batch":
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let photos = ["demo.jpg", "demo2.jpg", "demo3.jpg", "demo4.jpg"].compactMap {
+                try? Data(contentsOf: documents.appendingPathComponent($0))
+            }
+            let fallback = photos.first ?? CameraManager.makeSimulatorTestShot()
+            guard let fallback else { return }
+            // Always show a multi-photo roll, repeating the demo photo if only one exists.
+            let roll = photos.count > 1 ? photos : Array(repeating: fallback, count: 12)
+            await vm.open(roll)
+            if defaults.integer(forKey: "CCDDemoBatchIndex") > 0 {
+                vm.stepBatch(defaults.integer(forKey: "CCDDemoBatchIndex"))
+            }
         case "edited", "compare":
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let demoURL = documents.appendingPathComponent("demo.jpg")
@@ -762,6 +794,20 @@ struct CameraStudioView: View {
                     .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.45)))
                     .allowsHitTesting(false)
+                if isPreviewingPro {
+                    Button {
+                        paywallReason = .lockedPreset
+                    } label: {
+                        Text("PRO PREVIEW")
+                            .font(Theme.mono(9, weight: .black))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.stampOrange))
+                    }
+                    .buttonStyle(TactileButtonStyle())
+                    .accessibilityLabel("Pro preview. Unlock to save with this camera.")
+                }
                 Spacer()
                 if vm.hasPhoto {
                     Button {
@@ -1078,7 +1124,7 @@ struct CameraStudioView: View {
             }
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.9))
-        .disabled(camera.isCapturing || vm.isLoadingPhoto)
+        .disabled(camera.isCapturing || vm.isLoadingPhoto || screenFlash || busyLabel != nil)
         .accessibilityLabel(shutterLabel)
     }
 
@@ -1120,7 +1166,7 @@ struct CameraStudioView: View {
     @ViewBuilder
     private var shareButton: some View {
         let token = vm.exportToken
-        if vm.hasPhoto && store.canExport(token: token) {
+        if vm.hasPhoto && !isPreviewingPro && store.canExport(token: token) {
             ShareLink(
                 item: makeExport(token: token),
                 preview: SharePreview(
@@ -1134,8 +1180,7 @@ struct CameraStudioView: View {
         } else {
             Button {
                 if vm.hasPhoto {
-                    Haptics.error()
-                    paywallReason = .exportLimit
+                    _ = checkExportAllowed(token: token)
                 }
             } label: {
                 deckLabel("SHARE", symbol: "square.and.arrow.up")
@@ -1167,12 +1212,33 @@ struct CameraStudioView: View {
         vm.mode = mode
     }
 
+    /// Free users can try Pro cameras on their photos and in the live viewfinder;
+    /// only saving, sharing and clips ask for Pro.
+    private var isPreviewingPro: Bool {
+        vm.preset.isPro && !store.isPro
+    }
+
     private func select(_ preset: CCDPreset) {
-        if preset.isPro && !store.isPro {
-            paywallReason = .lockedPreset
-            return
-        }
+        guard preset != vm.preset else { return }
         vm.preset = preset
+        if preset.isPro && !store.isPro {
+            vm.showToast("PRO PREVIEW · TRY IT FREE")
+        }
+    }
+
+    /// Returns false (and shows the paywall) when the current look or quota can't be exported.
+    private func checkExportAllowed(token: String) -> Bool {
+        if isPreviewingPro {
+            Haptics.error()
+            paywallReason = .lockedPreset
+            return false
+        }
+        guard store.canExport(token: token) else {
+            Haptics.error()
+            paywallReason = .exportLimit
+            return false
+        }
+        return true
     }
 
     private func syncLiveOptions() {
@@ -1201,6 +1267,7 @@ struct CameraStudioView: View {
     }
 
     private func shoot() {
+        guard !screenFlash else { return }
         guard camera.status == .running || camera.status == .simulator else {
             vm.errorMessage = "The camera isn't ready yet."
             return
@@ -1253,11 +1320,7 @@ struct CameraStudioView: View {
 
     private func save() {
         let token = vm.exportToken
-        guard store.canExport(token: token) else {
-            Haptics.error()
-            paywallReason = .exportLimit
-            return
-        }
+        guard checkExportAllowed(token: token) else { return }
         isSaving = true
         Task {
             defer { isSaving = false }
@@ -1283,24 +1346,28 @@ struct CameraStudioView: View {
     }
 
     private func saveAll() {
-        let tokens = vm.batchTokens
-        guard !tokens.isEmpty else { return }
-        guard store.canExport(tokens: tokens) else {
+        guard let job = vm.makeBatchJob() else { return }
+        if isPreviewingPro {
+            Haptics.error()
+            paywallReason = .lockedPreset
+            return
+        }
+        guard store.canExport(tokens: job.tokens) else {
             Haptics.error()
             paywallReason = .exportLimit
             return
         }
-        let total = tokens.count
+        let total = job.count
         busyLabel = "SAVING 0/\(total)"
         Task {
             defer { busyLabel = nil }
             var saved = 0
             for index in 0..<total {
                 busyLabel = "SAVING \(index + 1)/\(total)"
-                guard let data = await vm.renderBatchJPEG(at: index) else { continue }
+                guard let data = await job.renderJPEG(at: index) else { continue }
                 do {
                     try await PhotoLibrarySaver.save(jpeg: data)
-                    store.registerExport(token: tokens[index])
+                    store.registerExport(token: job.tokens[index])
                     saved += 1
                 } catch {
                     Haptics.error()
@@ -1316,16 +1383,18 @@ struct CameraStudioView: View {
 
     private func makeClip() {
         let token = vm.exportToken
-        guard store.canExport(token: token) else {
-            Haptics.error()
-            paywallReason = .exportLimit
-            return
-        }
+        guard checkExportAllowed(token: token) else { return }
         busyLabel = "RENDERING CLIP…"
         Task {
             defer { busyLabel = nil }
+            var clipURL: URL?
+            defer {
+                // Saved clips are moved into Photos; anything left behind is a failed attempt.
+                if let clipURL { try? FileManager.default.removeItem(at: clipURL) }
+            }
             do {
                 let url = try await vm.renderClip()
+                clipURL = url
                 try await PhotoLibrarySaver.save(videoAt: url)
                 store.registerExport(token: token)
                 Sounds.shutter()

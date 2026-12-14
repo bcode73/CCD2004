@@ -10,6 +10,7 @@ on:
       - "Resources/**"
       - "project.yml"
       - ".github/workflows/screenshots.yml"
+      - "marketing/demo/**"
 
 concurrency:
   group: screenshots-${{ github.ref }}
@@ -84,7 +85,13 @@ jobs:
           curl -sfL "$DEMO_PHOTO_URL" -o "$RUNNER_TEMP/demo.jpg" || echo "Demo photo download failed; the app falls back to its generated test shot."
           DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)
           mkdir -p "$DATA/Documents"
-          if [ -f "$RUNNER_TEMP/demo.jpg" ]; then cp "$RUNNER_TEMP/demo.jpg" "$DATA/Documents/demo.jpg"; fi
+          # Your own photos in marketing/demo/ (jpg) take priority: first becomes demo.jpg, the next demo2..4.jpg.
+          n=0
+          for f in $(ls marketing/demo/*.jpg marketing/demo/*.jpeg 2>/dev/null | sort); do
+            n=$((n+1)); [ $n -gt 4 ] && break
+            if [ $n -eq 1 ]; then cp "$f" "$DATA/Documents/demo.jpg"; else cp "$f" "$DATA/Documents/demo$n.jpg"; fi
+          done
+          if [ $n -eq 0 ] && [ -f "$RUNNER_TEMP/demo.jpg" ]; then cp "$RUNNER_TEMP/demo.jpg" "$DATA/Documents/demo.jpg"; fi
           echo "APP_DATA=$DATA" >> "$GITHUB_ENV"
 
       - name: Capture screens
@@ -111,6 +118,9 @@ jobs:
           shot 11-webcam03     9 -CCDDemoScreen edited -CCDDemoPreset webcam03 -CCDDemoPro YES -CCDDemoExport YES
           shot 12-strength50   9 -CCDDemoScreen edited -CCDDemoPreset nightFlash -CCDDemoPro YES -CCDDemoIntensity 0.5
           shot 13-clip        25 -CCDDemoScreen edited -CCDDemoPreset cyber04 -CCDDemoClip YES
+          shot 14-livefeed    10 -CCDDemoScreen live -CCDDemoLiveFeed YES -CCDDemoPreset nightFlash -CCDDemoPro YES
+          shot 15-batch       12 -CCDDemoScreen batch -CCDDemoPreset partyFlash -CCDDemoPro YES -CCDDemoBatchIndex 2
+          shot 16-propreview   9 -CCDDemoScreen edited -CCDDemoPreset photobooth
           xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
           cp "$APP_DATA"/Documents/export-*.jpg shots/ 2>/dev/null || true
           cp "$APP_DATA"/Documents/clip-*.mp4 shots/ 2>/dev/null || true

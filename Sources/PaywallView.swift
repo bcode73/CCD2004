@@ -10,7 +10,7 @@ enum PaywallReason: String, Identifiable {
     var headline: String {
         switch self {
         case .exportLimit: "MEMORY CARD FULL"
-        case .lockedPreset: "PRO CAMERA LOCKED"
+        case .lockedPreset: "PRO CAMERA"
         case .upgrade: "UPGRADE AVAILABLE"
         }
     }
@@ -18,7 +18,7 @@ enum PaywallReason: String, Identifiable {
     var message: String {
         switch self {
         case .exportLimit: "You've used your 3 free exports. Unlock unlimited high-res saves forever."
-        case .lockedPreset: "This 2004 camera is part of CCD2004 Pro. Unlock every look, forever."
+        case .lockedPreset: "You're previewing a Pro camera. Unlock CCD2004 Pro to save and share with every look, forever."
         case .upgrade: "One tiny payment. Every 2004 camera. No subscription, ever."
         }
     }
