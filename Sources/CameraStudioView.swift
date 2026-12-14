@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import Photos
 import UniformTypeIdentifiers
+import StoreKit
 
 // MARK: - View model
 
@@ -394,6 +395,7 @@ struct CameraStudioView: View {
     @StateObject private var camera = CameraManager()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.requestReview) private var requestReview
 
     @State private var paywallReason: PaywallReason?
     @State private var showPicker = false
@@ -1342,6 +1344,7 @@ struct CameraStudioView: View {
                 } else {
                     vm.showToast("SAVED ✓ · \(store.remainingFreeExports) FREE LEFT")
                 }
+                askForReviewIfDue()
             } catch {
                 Haptics.error()
                 vm.errorMessage = error.localizedDescription
@@ -1382,6 +1385,7 @@ struct CameraStudioView: View {
             Sounds.shutter()
             Haptics.success()
             vm.showToast(saved == total ? "\(saved) PHOTOS SAVED ✓" : "\(saved)/\(total) SAVED")
+            if saved > 0 { askForReviewIfDue() }
         }
     }
 
@@ -1404,10 +1408,22 @@ struct CameraStudioView: View {
                 Sounds.shutter()
                 Haptics.success()
                 vm.showToast(store.isPro ? "CLIP SAVED ✓" : "CLIP SAVED ✓ · \(store.remainingFreeExports) FREE LEFT")
+                askForReviewIfDue()
             } catch {
                 Haptics.error()
                 vm.errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// Asks for an App Store rating right after a happy moment: the 2nd and 10th successful save,
+    /// at most once per app version. iOS itself also caps the prompt at 3 times a year.
+    private func askForReviewIfDue() {
+        guard ReviewPrompt.registerSuccessfulSave() else { return }
+        Task {
+            // Let the "SAVED" toast land first.
+            try? await Task.sleep(for: .seconds(1.2))
+            requestReview()
         }
     }
 
@@ -1419,6 +1435,25 @@ struct CameraStudioView: View {
             await storeManager.registerExport(token: token)
             return data
         }
+    }
+}
+
+// MARK: - Review prompt
+
+enum ReviewPrompt {
+    private static let savesKey = "ccd2004.successfulSaves"
+    private static let versionKey = "ccd2004.reviewPromptVersion"
+    private static let milestones: Set<Int> = [2, 10, 30]
+
+    /// Counts a successful save; returns true when it's a good moment to ask for a rating.
+    static func registerSuccessfulSave(defaults: UserDefaults = .standard) -> Bool {
+        let count = defaults.integer(forKey: savesKey) + 1
+        defaults.set(count, forKey: savesKey)
+        guard milestones.contains(count) else { return false }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        guard defaults.string(forKey: versionKey) != version else { return false }
+        defaults.set(version, forKey: versionKey)
+        return true
     }
 }
 
