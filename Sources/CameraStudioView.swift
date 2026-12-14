@@ -534,7 +534,7 @@ struct CameraStudioView: View {
                 try? FileManager.default.moveItem(at: clip, to: target)
             }
         case "paywall":
-            paywallReason = .lockedPreset
+            paywallReason = PaywallReason(rawValue: defaults.string(forKey: "CCDDemoPaywall") ?? "") ?? .upgrade
         default:
             break
         }
@@ -788,6 +788,8 @@ struct CameraStudioView: View {
             HStack(alignment: .top) {
                 Text(hudTitle)
                     .font(Theme.mono(10, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     .foregroundStyle(Theme.lcdAmber)
                     .shadow(color: .black, radius: 2)
                     .padding(.horizontal, 6)
@@ -869,8 +871,10 @@ struct CameraStudioView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "square.and.arrow.down.on.square")
-                    Text("SAVE ALL (\(vm.batch.count))")
+                    Text("SAVE ALL \(vm.batch.count)")
                 }
+                .lineLimit(1)
+                .fixedSize()
                 .font(Theme.mono(11, weight: .heavy))
                 .foregroundStyle(Color.black)
                 .padding(.horizontal, 10)
